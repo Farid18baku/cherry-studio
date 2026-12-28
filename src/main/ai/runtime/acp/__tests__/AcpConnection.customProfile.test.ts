@@ -65,6 +65,15 @@ rl.on('line', (line) => {
   const msg = JSON.parse(line)
   appendFileSync(wirePath, JSON.stringify({ method: msg.method, params: msg.params }) + '\\n')
   if (msg.method === 'initialize') {
+    appendFileSync(
+      wirePath,
+      JSON.stringify({
+        envSnapshot: {
+          OPENCODE_CONFIG_CONTENT: process.env.OPENCODE_CONFIG_CONTENT ?? null,
+          QWEN_HOME: process.env.QWEN_HOME ?? null
+        }
+      }) + '\\n'
+    )
     send({
       id: msg.id,
       result: {
@@ -121,7 +130,14 @@ describe('AcpConnection custom local profile wire payloads', () => {
       .trim()
       .split('\n')
       .filter(Boolean)
-      .map((line) => JSON.parse(line) as { method?: string; params?: Record<string, unknown> })
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            method?: string
+            params?: Record<string, unknown>
+            envSnapshot?: { OPENCODE_CONFIG_CONTENT: string | null; QWEN_HOME: string | null }
+          }
+      )
   }
 
   function makeConnection(mode: 'native' | 'fallback', sessionId: string) {
@@ -234,5 +250,38 @@ describe('AcpConnection custom local profile wire payloads', () => {
     expect(loadSession).toBeDefined()
     expect(allPrompts).toHaveLength(3)
     expect(JSON.stringify(allPrompts[2]?.params?.prompt)).not.toContain('<agent_instructions>')
+  })
+
+  it('delivers localSkillMount env overrides to the ACP child process without mutating connection.localRuntime.env', async () => {
+    mocks.acquireCapability.mockResolvedValue({ leases: [], dispose: vi.fn(async () => {}) })
+
+    const oc = makeConnection('native', 's-oc-mount')
+    const configContent = JSON.stringify({ skills: { paths: ['/tmp/cherry-mounted-skills'] } })
+    await oc.start(cwd, undefined, false, undefined, {
+      localSkillMount: {
+        mode: 'config-content',
+        skillsDir: '/tmp/cherry-mounted-skills',
+        envOverrides: { OPENCODE_CONFIG_CONTENT: configContent }
+      }
+    })
+    await oc.close()
+
+    const qwen = makeConnection('native', 's-qwen-mount')
+    await qwen.start(cwd, undefined, false, undefined, {
+      localSkillMount: {
+        mode: 'home-overlay',
+        envOverrides: { QWEN_HOME: '/tmp/cherry-qwen-overlay' }
+      }
+    })
+    await qwen.close()
+
+    expect(oc.localRuntime.env).toEqual({})
+    expect(qwen.localRuntime.env).toEqual({})
+
+    const snapshots = (await readWire()).flatMap((frame) => (frame.envSnapshot ? [frame.envSnapshot] : []))
+    expect(snapshots).toEqual([
+      { OPENCODE_CONFIG_CONTENT: configContent, QWEN_HOME: null },
+      { OPENCODE_CONFIG_CONTENT: null, QWEN_HOME: '/tmp/cherry-qwen-overlay' }
+    ])
   })
 })

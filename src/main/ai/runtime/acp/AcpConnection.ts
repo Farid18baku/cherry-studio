@@ -187,7 +187,12 @@ function selectedQuestionAnswer(input?: Record<string, unknown>): string | undef
 
 type AcpStartOptions = Pick<
   LocalRuntimeConnectInput,
-  'systemPrompt' | 'allowSystemPromptFallback' | 'additionalDirectories' | 'attachedSkills' | 'useSkillBridge'
+  | 'systemPrompt'
+  | 'allowSystemPromptFallback'
+  | 'additionalDirectories'
+  | 'attachedSkills'
+  | 'localSkillMount'
+  | 'useSkillBridge'
 >
 
 function buildAcpSystemPrompt(prompt: LocalRuntimeConnectInput['systemPrompt']) {
@@ -617,8 +622,13 @@ export class AcpConnection extends LocalConnection {
     const preset = acpPreset(this.config.presetId)
     const signature = preset?.chatConfigSignature?.(this.config, undefined, this.target.sessionModelOverride)
     const liveModelSignature = preset?.chatConfigSignature?.(this.config, true, this.target.sessionModelOverride)
+    const skillMount = options?.localSkillMount
+    const launchConfig =
+      skillMount?.mode === 'home-overlay' || skillMount?.mode === 'config-content'
+        ? { ...this.config, env: { ...this.config.env, ...skillMount.envOverrides } }
+        : this.config
     const { launch, gateway, mode, contextWindow } = await prepareAcpChatLaunch(
-      this.config,
+      launchConfig,
       this.sessionId,
       this.abort.signal,
       this.launchBypass,

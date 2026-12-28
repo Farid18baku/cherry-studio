@@ -74,9 +74,14 @@ type LocalAgentSkillCommands =
 export type LocalAgentSkillMountSpec =
   | { kind: 'claude-plugin' }
   | {
+      kind: 'config-content'
+      envVar: string
+    }
+  | {
       kind: 'home-overlay'
       envVar: string
       defaultHomeSegments: readonly string[]
+      windowsLocalAppDataSegments?: readonly string[]
       skillsSubdir: string
     }
 
@@ -129,6 +134,12 @@ export const LOCAL_AGENT_PRESETS: readonly LocalAgentPreset[] = [
     ...copilotCli,
     compactionSummary: 'if-reported',
     skillCommands: { source: 'cli', invocation: 'slash' },
+    skillMount: {
+      kind: 'home-overlay',
+      envVar: 'COPILOT_HOME',
+      defaultHomeSegments: ['.copilot'],
+      skillsSubdir: 'skills'
+    },
     promptSuggestion: ACP_PROMPT_SUGGESTION_UNAVAILABLE
   },
   {
@@ -149,12 +160,24 @@ export const LOCAL_AGENT_PRESETS: readonly LocalAgentPreset[] = [
     ...kimiCli,
     compactionSummary: 'if-reported',
     skillCommands: { source: 'acp', invocation: 'namespaced' },
+    skillMount: {
+      kind: 'home-overlay',
+      envVar: 'KIMI_CODE_HOME',
+      defaultHomeSegments: ['.kimi-code'],
+      skillsSubdir: 'skills'
+    },
     promptSuggestion: ACP_PROMPT_SUGGESTION_UNAVAILABLE
   },
   {
     ...qwenCli,
     compactionSummary: 'if-reported',
     skillCommands: { source: 'acp', invocation: 'slash' },
+    skillMount: {
+      kind: 'home-overlay',
+      envVar: 'QWEN_HOME',
+      defaultHomeSegments: ['.qwen'],
+      skillsSubdir: 'skills'
+    },
     promptSuggestion: { source: 'acp' },
     modelPicker: { hideWhenCurrentOnly: true, ignoreLiveModelsInCatalogPicker: true }
   },
@@ -162,6 +185,7 @@ export const LOCAL_AGENT_PRESETS: readonly LocalAgentPreset[] = [
     ...openCodeCli,
     compactionSummary: 'available',
     skillCommands: { source: 'cli', invocation: 'skill-tool' },
+    skillMount: { kind: 'config-content', envVar: 'OPENCODE_CONFIG_CONTENT' },
     promptSuggestion: ACP_PROMPT_SUGGESTION_UNAVAILABLE
   },
   {
@@ -204,6 +228,13 @@ export const LOCAL_AGENT_PRESETS: readonly LocalAgentPreset[] = [
     ...hermesCli,
     compactionSummary: 'if-reported',
     skillCommands: { source: 'unavailable', reason: 'ACP publishes controls without verified Skill command entries' },
+    skillMount: {
+      kind: 'home-overlay',
+      envVar: 'HERMES_HOME',
+      defaultHomeSegments: ['.hermes'],
+      windowsLocalAppDataSegments: ['hermes'],
+      skillsSubdir: 'skills'
+    },
     promptSuggestion: ACP_PROMPT_SUGGESTION_UNAVAILABLE
   },
   {
@@ -216,6 +247,7 @@ export const LOCAL_AGENT_PRESETS: readonly LocalAgentPreset[] = [
     id: 'kilo',
     compactionSummary: 'if-reported',
     skillCommands: { source: 'cli', invocation: 'slash' },
+    skillMount: { kind: 'config-content', envVar: 'KILO_CONFIG_CONTENT' },
     promptSuggestion: ACP_PROMPT_SUGGESTION_UNAVAILABLE,
     modelConfig: { tool: 'kilo', target: 'kilo-config', overrides: ['KILO_CONFIG', 'KILO_CONFIG_CONTENT'] },
     modelSupport: {
@@ -243,6 +275,12 @@ export const LOCAL_AGENT_PRESETS: readonly LocalAgentPreset[] = [
     ...codeBuddyCli,
     compactionSummary: 'if-reported',
     skillCommands: { source: 'acp', invocation: 'slash' },
+    skillMount: {
+      kind: 'home-overlay',
+      envVar: 'CODEBUDDY_CONFIG_DIR',
+      defaultHomeSegments: ['.codebuddy'],
+      skillsSubdir: 'skills'
+    },
     promptSuggestion: {
       source: 'unavailable',
       reason: 'CodeBuddy --acp uses the headless bundle where PromptSuggestionStopHook is not loaded'
@@ -320,6 +358,12 @@ export const LOCAL_AGENT_PRESETS: readonly LocalAgentPreset[] = [
     ...vibeCli,
     compactionSummary: 'if-reported',
     skillCommands: { source: 'acp', invocation: 'slash' },
+    skillMount: {
+      kind: 'home-overlay',
+      envVar: 'VIBE_HOME',
+      defaultHomeSegments: ['.vibe'],
+      skillsSubdir: 'skills'
+    },
     promptSuggestion: ACP_PROMPT_SUGGESTION_UNAVAILABLE
   },
   {
@@ -332,12 +376,24 @@ export const LOCAL_AGENT_PRESETS: readonly LocalAgentPreset[] = [
     ...piCli,
     compactionSummary: 'available',
     skillCommands: { source: 'acp', invocation: 'namespaced' },
+    skillMount: {
+      kind: 'home-overlay',
+      envVar: 'PI_CODING_AGENT_DIR',
+      defaultHomeSegments: ['.pi', 'agent'],
+      skillsSubdir: 'skills'
+    },
     promptSuggestion: ACP_PROMPT_SUGGESTION_UNAVAILABLE
   },
   {
     ...ompCli,
     compactionSummary: 'if-reported',
     skillCommands: { source: 'acp', invocation: 'namespaced' },
+    skillMount: {
+      kind: 'home-overlay',
+      envVar: 'PI_CODING_AGENT_DIR',
+      defaultHomeSegments: ['.omp', 'agent'],
+      skillsSubdir: 'skills'
+    },
     promptSuggestion: ACP_PROMPT_SUGGESTION_UNAVAILABLE
   },
   {
@@ -350,6 +406,12 @@ export const LOCAL_AGENT_PRESETS: readonly LocalAgentPreset[] = [
     ...zcodeCli,
     compactionSummary: 'if-reported',
     skillCommands: { source: 'acp', invocation: 'slash' },
+    skillMount: {
+      kind: 'home-overlay',
+      envVar: 'ZCODE_HOME',
+      defaultHomeSegments: ['.zcode'],
+      skillsSubdir: 'skills'
+    },
     promptSuggestion: ACP_PROMPT_SUGGESTION_UNAVAILABLE
   },
   {
@@ -369,6 +431,12 @@ export const LOCAL_AGENT_PRESETS: readonly LocalAgentPreset[] = [
     ...grokCli,
     compactionSummary: 'if-reported',
     skillCommands: { source: 'acp', invocation: 'slash' },
+    skillMount: {
+      kind: 'home-overlay',
+      envVar: 'GROK_HOME',
+      defaultHomeSegments: ['.grok'],
+      skillsSubdir: 'skills'
+    },
     promptSuggestion: { source: 'acp' }
   },
   {

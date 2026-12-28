@@ -12,7 +12,9 @@ import {
   readCliAccount,
   resolveCliAuthCommand
 } from '@main/services/localRuntime'
+import { mergeEnvironment } from '@main/utils/env'
 import { replacePromptVariables } from '@main/utils/prompt'
+import { getRawShellEnv } from '@main/utils/shellEnv'
 import {
   getLocalAgentLaunchMode,
   getLocalAgentPreset,
@@ -235,12 +237,13 @@ export class LocalRuntimeDriver implements AgentSessionRuntimeDriver {
       : undefined
     let instructions = resolvedInstructions?.trim() ? resolvedInstructions : undefined
     const attachedSkills = agent?.type === 'local' ? await resolveCustomLocalAgentSkills(agent.id) : []
+    const shellEnv = agent?.type === 'local' && attachedSkills.length > 0 ? await getRawShellEnv() : {}
     const localSkillMount =
       agent?.type === 'local'
         ? await prepareLocalAgentSkillMount({
             agentId: agent.id,
             presetId: config.presetId,
-            baseEnv: { ...process.env, ...config.env },
+            baseEnv: mergeEnvironment(shellEnv, getLocalAgentPreset(config.presetId)?.env, config.env),
             skills: attachedSkills
           })
         : undefined

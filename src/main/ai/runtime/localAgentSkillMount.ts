@@ -2,6 +2,8 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
+import { parse as parseJsonc, type ParseError } from 'jsonc-parser'
+
 import { application } from '@application'
 import { buildSkillCommandPrompt, skillCommand, type RuntimeSkillCommand } from '@cherrystudio/agent-runtime'
 import { loggerService } from '@logger'
@@ -19,6 +21,7 @@ const logger = loggerService.withContext('LocalAgentSkillMount')
 export type LocalAgentSkillMountResult =
   | { mode: 'none' }
   | { mode: 'claude-plugin'; pluginPath: string }
+  | { mode: 'config-content'; envOverrides: Record<string, string>; skillsDir: string }
   | { mode: 'home-overlay'; envOverrides: Record<string, string> }
   | { mode: 'fallback'; reason: string }
 
@@ -41,18 +44,71 @@ async function ensureSymlink(target: string, linkPath: string, isDirectory: bool
   await fs.symlink(target, linkPath, symlinkType(isDirectory))
 }
 
-async function pruneDirEntries(dir: string, keep: ReadonlySet<string>): Promise<void> {
-  let entries
+async function pruneManagedEntries(dir: string, keep: ReadonlySet<string>): Promise<void> {
+  let entries: string[]
   try {
-    entries = await fs.readdir(dir, { withFileTypes: true })
+    entries = await fs.readdir(dir)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
     throw error
   }
-  for (const entry of entries) {
-    if (keep.has(entry.name)) continue
-    await fs.rm(path.join(dir, entry.name), { recursive: true, force: true })
+  for (const name of entries) {
+    if (keep.has(name)) continue
+    const entryPath = path.join(dir, name)
+    const stat = await fs.lstat(entryPath)
+    if (stat.isSymbolicLink()) await fs.unlink(entryPath)
+    else await fs.rm(entryPath, { recursive: true, force: true })
   }
+}
+
+// Keep non-symlink files/dirs created directly by the CLI in overlayRoot across launches.
+async function pruneTopLevelOverlaySymlinks(dir: string, keep: ReadonlySet<string>): Promise<void> {
+  let entries: string[]
+  try {
+    entries = await fs.readdir(dir)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw error
+  }
+  for (const name of entries) {
+    if (keep.has(name)) continue
+    const entryPath = path.join(dir, name)
+    const stat = await fs.lstat(entryPath)
+    if (stat.isSymbolicLink()) await fs.unlink(entryPath)
+  }
+}
+
+async function mirrorHomeTopLevelEntry(
+  realEntryPath: string,
+  overlayEntryPath: string,
+  isDirectory: boolean
+): Promise<void> {
+  const existing = await fs.lstat(overlayEntryPath).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw error
+  })
+  // Merge missing realHome children into a CLI-created directory instead of replacing it.
+  if (existing && !existing.isSymbolicLink() && existing.isDirectory() && isDirectory) {
+    const children = await fs.readdir(realEntryPath, { withFileTypes: true }).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+      throw error
+    })
+    for (const child of children) {
+      const overlayChild = path.join(overlayEntryPath, child.name)
+      const childExists = await fs.lstat(overlayChild).then(
+        () => true,
+        (error: unknown) => {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+          throw error
+        }
+      )
+      if (!childExists) {
+        await ensureSymlink(path.join(realEntryPath, child.name), overlayChild, child.isDirectory())
+      }
+    }
+    return
+  }
+  await ensureSymlink(realEntryPath, overlayEntryPath, isDirectory)
 }
 
 function isSymlinkPermissionError(error: unknown): boolean {
@@ -74,14 +130,15 @@ export async function resolveCustomLocalAgentSkills(agentId: string): Promise<At
     }))
 }
 
-/** Stage native skill mounts (Claude local plugin or HOME overlay) or fall back to the MCP skills bridge. */
+/** Stage native skill mounts (Claude plugin, config-content paths, or HOME overlay) or fall back to MCP. */
 export async function prepareLocalAgentSkillMount({
   agentId,
   presetId,
   baseEnv,
   skills,
   agentsDataRoot,
-  homeDir = os.homedir()
+  homeDir = os.homedir(),
+  platform = process.platform
 }: {
   agentId: string
   presetId: string | undefined
@@ -89,6 +146,7 @@ export async function prepareLocalAgentSkillMount({
   skills: readonly AttachedLocalSkillDescriptor[]
   agentsDataRoot?: string
   homeDir?: string
+  platform?: NodeJS.Platform
 }): Promise<LocalAgentSkillMountResult> {
   if (skills.length === 0) return { mode: 'none' }
   const preset = getLocalAgentPreset(presetId)
@@ -113,14 +171,93 @@ export async function prepareLocalAgentSkillMount({
         keep.add(skill.folderName)
         await ensureSymlink(skill.directory, path.join(skillsDir, skill.folderName), true)
       }
-      await pruneDirEntries(skillsDir, keep)
+      await pruneManagedEntries(skillsDir, keep)
       return { mode: 'claude-plugin', pluginPath }
     }
 
+    if (spec.kind === 'config-content') {
+      const skillsDir = path.join(dataRoot, agentId, 'mounted-skills')
+      await fs.mkdir(skillsDir, { recursive: true })
+      const keep = new Set<string>()
+      for (const skill of skills) {
+        keep.add(skill.folderName)
+        await ensureSymlink(skill.directory, path.join(skillsDir, skill.folderName), true)
+      }
+      await pruneManagedEntries(skillsDir, keep)
+
+      let existing: Record<string, unknown> = {}
+      const raw = baseEnv[spec.envVar]?.trim()
+      if (raw) {
+        const errors: ParseError[] = []
+        const parsed: unknown = parseJsonc(raw, errors, { allowTrailingComma: true })
+        if (errors.length > 0 || !parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          logger.warn('Falling back to MCP skills bridge due to invalid existing config content', {
+            agentId,
+            presetId,
+            envVar: spec.envVar
+          })
+          return { mode: 'fallback', reason: 'invalid-existing-config-content' }
+        }
+        existing = parsed as Record<string, unknown>
+      }
+
+      let nextSkills: unknown
+      if (existing.skills === undefined) {
+        nextSkills = { paths: [skillsDir] }
+      } else if (Array.isArray(existing.skills)) {
+        if (!existing.skills.every((item) => typeof item === 'string')) {
+          return { mode: 'fallback', reason: 'invalid-existing-config-content' }
+        }
+        nextSkills = existing.skills.includes(skillsDir) ? existing.skills : [...existing.skills, skillsDir]
+      } else if (existing.skills && typeof existing.skills === 'object') {
+        const skillsObj = existing.skills as Record<string, unknown>
+        let prevPaths: string[] = []
+        if (skillsObj.paths !== undefined) {
+          if (!Array.isArray(skillsObj.paths) || !skillsObj.paths.every((item) => typeof item === 'string')) {
+            return { mode: 'fallback', reason: 'invalid-existing-config-content' }
+          }
+          prevPaths = skillsObj.paths
+        }
+        nextSkills = {
+          ...skillsObj,
+          paths: prevPaths.includes(skillsDir) ? prevPaths : [...prevPaths, skillsDir]
+        }
+      } else {
+        return { mode: 'fallback', reason: 'invalid-existing-config-content' }
+      }
+
+      return {
+        mode: 'config-content',
+        envOverrides: { [spec.envVar]: JSON.stringify({ ...existing, skills: nextSkills }) },
+        skillsDir
+      }
+    }
+
+    if (presetId === 'omp') {
+      const ompProfile = (baseEnv.OMP_PROFILE ?? baseEnv.PI_PROFILE)?.trim()
+      if (ompProfile && ompProfile !== 'default') {
+        return { mode: 'fallback', reason: 'omp-named-profile' }
+      }
+    }
+
     const envHome = baseEnv[spec.envVar]?.trim()
-    const realHome = envHome || path.join(homeDir, ...spec.defaultHomeSegments)
+    let realHome: string
+    if (envHome) {
+      realHome = envHome
+    } else if (presetId === 'omp' && baseEnv.PI_CONFIG_DIR?.trim()) {
+      realHome = path.join(path.resolve(homeDir, baseEnv.PI_CONFIG_DIR.trim()), 'agent')
+    } else if (platform === 'win32' && spec.windowsLocalAppDataSegments) {
+      realHome = path.join(
+        baseEnv.LOCALAPPDATA?.trim() || path.join(homeDir, 'AppData', 'Local'),
+        ...spec.windowsLocalAppDataSegments
+      )
+    } else {
+      realHome = path.join(homeDir, ...spec.defaultHomeSegments)
+    }
+
     const overlayRoot = path.join(dataRoot, agentId, `home-overlay-${spec.envVar.toLowerCase()}`)
     const overlaySkillsDir = path.join(overlayRoot, spec.skillsSubdir)
+    await fs.mkdir(overlayRoot, { recursive: true, mode: 0o700 })
     await fs.mkdir(overlaySkillsDir, { recursive: true })
 
     // Mirror top-level entries from realHome (auth, config, sessions) except the skills subdir.
@@ -130,12 +267,16 @@ export async function prepareLocalAgentSkillMount({
       for (const entry of dirents) {
         if (entry.name === spec.skillsSubdir) continue
         keepTopLevel.add(entry.name)
-        await ensureSymlink(path.join(realHome, entry.name), path.join(overlayRoot, entry.name), entry.isDirectory())
+        await mirrorHomeTopLevelEntry(
+          path.join(realHome, entry.name),
+          path.join(overlayRoot, entry.name),
+          entry.isDirectory()
+        )
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
-    await pruneDirEntries(overlayRoot, keepTopLevel)
+    await pruneTopLevelOverlaySymlinks(overlayRoot, keepTopLevel)
 
     // Merge real native skills first, then let explicit Cherry selections override same-named entries.
     const keepSkills = new Set<string>()
@@ -157,7 +298,7 @@ export async function prepareLocalAgentSkillMount({
       keepSkills.add(skill.folderName)
       await ensureSymlink(skill.directory, path.join(overlaySkillsDir, skill.folderName), true)
     }
-    await pruneDirEntries(overlaySkillsDir, keepSkills)
+    await pruneManagedEntries(overlaySkillsDir, keepSkills)
 
     return { mode: 'home-overlay', envOverrides: { [spec.envVar]: overlayRoot } }
   } catch (error) {

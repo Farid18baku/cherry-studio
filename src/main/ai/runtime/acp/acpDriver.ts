@@ -36,6 +36,7 @@ export async function connect(input: LocalRuntimeConnectInput, config: LocalAgen
           allowSystemPromptFallback: input.allowSystemPromptFallback,
           additionalDirectories: input.additionalDirectories,
           attachedSkills: input.attachedSkills,
+          localSkillMount: input.localSkillMount,
           useSkillBridge: input.useSkillBridge
         }),
       async () => {
