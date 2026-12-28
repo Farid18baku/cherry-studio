@@ -483,6 +483,13 @@
       "when": 1798450190143,
       "tag": "0068_official_git_worktrees",
       "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "6",
+      "when": 1798462443963,
+      "tag": "0069_paired_device_custom_name",
+      "breakpoints": true
     }
   ],
   "version": "7"
